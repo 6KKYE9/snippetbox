@@ -29,6 +29,7 @@ const usage = `SnippetBox - 本地代码片段与命令速查
   langs   查看所有语言     snippetbox langs
   count   统计片段数量     snippetbox count
   random  随机抽一条       snippetbox random [-lang go] [-tag algo]
+  import  从 JSON 批量导入 snippetbox import -o snippets.json
   export  导出 JSON        snippetbox export -o snippets.json
   reset   清空全部         snippetbox reset --yes
   help    显示帮助
@@ -86,6 +87,8 @@ func main() {
 		cmdCount(st)
 	case "random":
 		cmdRandom(st, args)
+	case "import":
+		cmdImport(st, args)
 	case "export":
 		cmdExport(st, args)
 	case "reset":
@@ -318,6 +321,18 @@ func cmdRandom(st *store.Store, args []string) {
 		return
 	}
 	ui.Show(s)
+}
+
+func cmdImport(st *store.Store, args []string) {
+	fs := flag.NewFlagSet("import", flag.ExitOnError)
+	out := fs.String("o", "snippets.json", "待导入的 JSON 文件路径（与 export 格式一致）")
+	_ = fs.Parse(args)
+	imported, skipped, err := st.ImportJSON(*out)
+	if err != nil {
+		ui.Error("导入失败: " + err.Error())
+		return
+	}
+	ui.Success(fmt.Sprintf("导入完成：成功 %d 条，跳过 %d 条（来源 %s）", imported, skipped, *out))
 }
 
 func cmdExport(st *store.Store, args []string) {

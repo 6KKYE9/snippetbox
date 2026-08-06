@@ -346,6 +346,44 @@ func randInt(n int) int {
 	return int(time.Now().Nanosecond() % n)
 }
 
+// ImportJSON 从 JSON 文件批量导入片段。已存在的 ID 会被跳过，其余逐条追加。
+// 返回导入成功的数量与跳过的（因 ID 冲突）数量。
+func (s *Store) ImportJSON(path string) (imported, skipped int, err error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	var items []Snippet
+	if err := json.Unmarshal(b, &items); err != nil {
+		return 0, 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	exist := map[string]bool{}
+	for _, t := range s.data.Snippets {
+		exist[t.ID] = true
+	}
+	for _, it := range items {
+		if it.ID == "" || exist[it.ID] {
+			skipped++
+			continue
+		}
+		if it.Created.IsZero() {
+			it.Created = time.Now()
+		}
+		if it.Updated.IsZero() {
+			it.Updated = it.Created
+		}
+		s.data.Snippets = append(s.data.Snippets, it)
+		exist[it.ID] = true
+		imported++
+	}
+	if imported > 0 {
+		_ = s.save()
+	}
+	return imported, skipped, nil
+}
+
 // Reset 清空全部片段。
 func (s *Store) Reset() error {
 	s.mu.Lock()
