@@ -151,6 +151,34 @@ func (s *Store) Duplicates() [][]Snippet {
 	return out
 }
 
+// PurgeDuplicates 把重复组里多余的删掉，每组只留第一条（按 List 顺序，最新的那条）。
+// 返回删掉的数量，方便提示用户清理了多少。
+func (s *Store) PurgeDuplicates() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	keep := map[string]string{} // 内容哈希 -> 保留的 ID
+	var remained []Snippet
+	removed := 0
+	for _, t := range s.data.Snippets {
+		h := sha256.Sum256([]byte(t.Content))
+		key := fmt.Sprintf("%x", h)
+		if id, ok := keep[key]; ok {
+			// 已经留过一条，这条删掉（从已有保留里挪走那条旧的？不，留更早出现的第一条）
+			_ = id
+			removed++
+			continue
+		}
+		keep[key] = t.ID
+		remained = append(remained, t)
+	}
+	if removed == 0 {
+		return 0
+	}
+	s.data.Snippets = remained
+	_ = s.save()
+	return removed
+}
+
 // Get 按 ID 查找，支持前缀匹配（输入 ID 前几位即可）。
 func (s *Store) Get(id string) (Snippet, bool) {
 	for _, t := range s.data.Snippets {

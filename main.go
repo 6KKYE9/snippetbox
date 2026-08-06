@@ -31,6 +31,7 @@ const usage = `SnippetBox - 本地代码片段与命令速查
   count   统计片段数量     snippetbox count
   stats   片段分布统计     snippetbox stats
   duplicates 找重复片段    snippetbox duplicates
+  purge    清掉重复片段     snippetbox purge   （每组只留一条）
   random  随机抽一条       snippetbox random [-lang go] [-tag algo]
   import  从 JSON 批量导入 snippetbox import -o snippets.json
   export  导出 JSON        snippetbox export -o snippets.json
@@ -92,6 +93,8 @@ func main() {
 		cmdStats(st)
 	case "duplicates":
 		cmdDuplicates(st)
+	case "purge":
+		cmdPurge(st)
 	case "random":
 		cmdRandom(st, args)
 	case "import":
@@ -380,6 +383,16 @@ func cmdRandom(st *store.Store, args []string) {
 		return
 	}
 	ui.Show(s)
+}
+
+func cmdPurge(st *store.Store) {
+	ui.Header()
+	n := st.PurgeDuplicates()
+	if n == 0 {
+		ui.Info("没有重复片段，收藏很干净")
+		return
+	}
+	ui.Success(fmt.Sprintf("已清掉 %d 条重复片段（每组留了第一条）", n))
 }
 
 func cmdImport(st *store.Store, args []string) {
