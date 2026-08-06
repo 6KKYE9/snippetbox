@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
 	"snippetbox/internal/store"
@@ -28,6 +29,7 @@ const usage = `SnippetBox - 本地代码片段与命令速查
   tags    查看所有标签     snippetbox tags
   langs   查看所有语言     snippetbox langs
   count   统计片段数量     snippetbox count
+  stats   片段分布统计     snippetbox stats
   random  随机抽一条       snippetbox random [-lang go] [-tag algo]
   import  从 JSON 批量导入 snippetbox import -o snippets.json
   export  导出 JSON        snippetbox export -o snippets.json
@@ -85,6 +87,8 @@ func main() {
 		printLangs(st)
 	case "count":
 		cmdCount(st)
+	case "stats":
+		cmdStats(st)
 	case "random":
 		cmdRandom(st, args)
 	case "import":
@@ -307,6 +311,41 @@ func cmdCount(st *store.Store) {
 	for _, l := range st.AllLangs() {
 		bar := strings.Repeat("█", counts[l])
 		ui.Info(fmt.Sprintf("  %-12s %2d  %s%s", l, counts[l], ui.Green, bar))
+	}
+}
+
+func cmdStats(st *store.Store) {
+	ui.Header()
+	all := st.List()
+	if len(all) == 0 {
+		ui.Info("暂无片段，用 save 添加一条吧")
+		return
+	}
+	langs := st.LangCount()
+	tags := map[string]int{}
+	for _, s := range all {
+		for _, t := range s.Tags {
+			tags[t]++
+		}
+	}
+	ui.Info(fmt.Sprintf("片段总数: %d", len(all)))
+	ui.Info("按语言:")
+	for _, l := range st.AllLangs() {
+		ui.Info(fmt.Sprintf("  %-12s %d", l, langs[l]))
+	}
+	ui.Info(fmt.Sprintf("标签数: %d", len(tags)))
+	// 标签按出现次数从高到低排，方便看重点
+	type kv struct {
+		k string
+		v int
+	}
+	order := make([]kv, 0, len(tags))
+	for k, v := range tags {
+		order = append(order, kv{k, v})
+	}
+	sort.Slice(order, func(i, j int) bool { return order[i].v > order[j].v })
+	for _, o := range order {
+		ui.Info(fmt.Sprintf("  %-12s %d", o.k, o.v))
 	}
 }
 
