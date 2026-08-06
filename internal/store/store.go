@@ -346,8 +346,8 @@ func randInt(n int) int {
 	return int(time.Now().Nanosecond() % n)
 }
 
-// ImportJSON 从 JSON 文件批量导入片段。已存在的 ID 会被跳过，其余逐条追加。
-// 返回导入成功的数量与跳过的（因 ID 冲突）数量。
+// ImportJSON 从 JSON 文件批量导入片段，ID 撞车的跳过，剩下的追加进去。
+// 返回 (导入成功数, 跳过数, 错误)。
 func (s *Store) ImportJSON(path string) (imported, skipped int, err error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
