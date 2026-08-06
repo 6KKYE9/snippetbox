@@ -1,0 +1,260 @@
+package store
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Snippet 表示一条保存的代码片段或命令速查。
+type Snippet struct {
+	ID       string    `json:"id"`
+	Title    string    `json:"title"`
+	Lang     string    `json:"lang"`  // 语言/类型，如 go/bash/markdown
+	Tags     []string  `json:"tags"`
+	Content  string    `json:"content"`
+	Note     string    `json:"note"`
+	Created  time.Time `json:"created"`
+	Updated  time.Time `json:"updated"`
+}
+
+// Data 是持久化到磁盘的数据结构。
+type Data struct {
+	Snippets []Snippet `json:"snippets"`
+}
+
+// Store 负责数据的加载、保存与查询。
+type Store struct {
+	mu   sync.Mutex
+	path string
+	data Data
+}
+
+// New 在给定目录创建/打开存储文件 snippets.json。
+// 若 dir 为空，依次使用环境变量 SNIPPETBOX_HOME、用户主目录下的 .snippetbox。
+func New(dir string) (*Store, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		if env := strings.TrimSpace(os.Getenv("SNIPPETBOX_HOME")); env != "" {
+			dir = env
+		} else {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return nil, err
+			}
+			dir = filepath.Join(home, ".snippetbox")
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "snippets.json")
+	s := &Store{path: path}
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) load() error {
+	b, err := os.ReadFile(s.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.data = Data{}
+			return nil
+		}
+		return err
+	}
+	if len(b) == 0 {
+		s.data = Data{}
+		return nil
+	}
+	return json.Unmarshal(b, &s.data)
+}
+
+func (s *Store) save() error {
+	b, err := json.MarshalIndent(s.data, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		if werr := os.WriteFile(s.path, b, 0o644); werr != nil {
+			return werr
+		}
+		_ = os.Remove(tmp)
+	}
+	return nil
+}
+
+// Add 新增一条片段并返回它。
+func (s *Store) Add(title, lang string, tags []string, content, note string) Snippet {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	rec := Snippet{
+		ID:      newID(),
+		Title:   title,
+		Lang:    lang,
+		Tags:    tags,
+		Content: content,
+		Note:    note,
+		Created: now,
+		Updated: now,
+	}
+	s.data.Snippets = append(s.data.Snippets, rec)
+	_ = s.save()
+	return rec
+}
+
+// List 返回按更新时间降序的全部片段。
+func (s *Store) List() []Snippet {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Snippet, len(s.data.Snippets))
+	copy(out, s.data.Snippets)
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Updated.After(out[j].Updated)
+	})
+	return out
+}
+
+// Get 按 ID 查找。
+func (s *Store) Get(id string) (Snippet, bool) {
+	for _, t := range s.data.Snippets {
+		if t.ID == id {
+			return t, true
+		}
+	}
+	return Snippet{}, false
+}
+
+// Search 按关键字（标题/内容/备注/语言）与标签筛选。
+func (s *Store) Search(q string, tag string) []Snippet {
+	all := s.List()
+	var out []Snippet
+	for _, t := range all {
+		if tag != "" && !hasTag(t.Tags, tag) {
+			continue
+		}
+		if q != "" {
+			q = strings.ToLower(q)
+			hay := strings.ToLower(t.Title + " " + t.Content + " " + t.Note + " " + t.Lang)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// Update 修改一条已有片段。传入空字符串表示不改该项；tags 为 nil 不改标签。
+func (s *Store) Update(id, title, lang, content, note string, tags []string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Snippets {
+		if s.data.Snippets[i].ID == id {
+			t := &s.data.Snippets[i]
+			if title != "" {
+				t.Title = title
+			}
+			if lang != "" {
+				t.Lang = lang
+			}
+			if content != "" {
+				t.Content = content
+			}
+			if note != "" {
+				t.Note = note
+			}
+			if tags != nil {
+				t.Tags = tags
+			}
+			t.Updated = time.Now()
+			_ = s.save()
+			return true
+		}
+	}
+	return false
+}
+
+// Delete 删除一条片段。
+func (s *Store) Delete(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, t := range s.data.Snippets {
+		if t.ID == id {
+			s.data.Snippets = append(s.data.Snippets[:i], s.data.Snippets[i+1:]...)
+			_ = s.save()
+			return true
+		}
+	}
+	return false
+}
+
+// AllTags 返回所有出现过的标签（去重，按出现次数降序）。
+func (s *Store) AllTags() []string {
+	count := map[string]int{}
+	for _, t := range s.data.Snippets {
+		for _, tg := range t.Tags {
+			count[tg]++
+		}
+	}
+	out := make([]string, 0, len(count))
+	for k := range count {
+		out = append(out, k)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return count[out[i]] > count[out[j]]
+	})
+	return out
+}
+
+// ExportJSON 将所有片段导出为 JSON 文件。
+func (s *Store) ExportJSON(path string) error {
+	b, err := json.MarshalIndent(s.data.Snippets, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, b, 0o644)
+}
+
+// Reset 清空全部片段。
+func (s *Store) Reset() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data = Data{}
+	return s.save()
+}
+
+func hasTag(tags []string, want string) bool {
+	for _, t := range tags {
+		if t == want {
+			return true
+		}
+	}
+	return false
+}
+
+func newID() string {
+	return time.Now().Format("20060102150405") + randSuffix()
+}
+
+func randSuffix() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return fmt.Sprintf("%x", b)
+	}
+	return fmt.Sprintf("%d", time.Now().Nanosecond()%10000)
+}

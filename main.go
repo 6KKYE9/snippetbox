@@ -1,0 +1,264 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"snippetbox/internal/store"
+	"snippetbox/internal/ui"
+)
+
+const usage = `SnippetBox - 本地代码片段与命令速查
+
+用法:
+  snippetbox <命令> [参数]
+
+命令:
+  save    保存片段         snippetbox save -title "快速排序" -lang go -tag algo -c 'fmt.Println(1)'
+  search  搜索片段         snippetbox search -q sort | snippetbox search -tag algo
+  list    列出全部         snippetbox list
+  show    查看详情         snippetbox show <id>
+  copy    复制到剪贴板     snippetbox copy <id>
+  edit    修改片段         snippetbox edit <id> -title "新标题" -tag a -tag b
+  rm      删除片段         snippetbox rm <id>
+  tags    查看所有标签     snippetbox tags
+  export  导出 JSON        snippetbox export -o snippets.json
+  reset   清空全部         snippetbox reset --yes
+  help    显示帮助
+
+说明:
+  - save 的 -c/--content 可用单引号包裹多行；也可从管道读取：
+      cat code.go | snippetbox save -title demo -lang go
+  - 标签可重复指定：-tag a -tag b ，或以 | 分隔：-tag "a|b"
+
+示例:
+  snippetbox save -title "git 撤销提交" -lang bash -tag git -c 'git reset --soft HEAD~1'
+  snippetbox search -q reset
+  snippetbox copy <id>
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		ui.Header()
+		fmt.Print(usage)
+		return
+	}
+	cmd := os.Args[1]
+	args := os.Args[2:]
+
+	st, err := store.New("")
+	if err != nil {
+		ui.Error("无法打开数据存储: " + err.Error())
+		os.Exit(1)
+	}
+
+	switch cmd {
+	case "save":
+		cmdSave(st, args)
+	case "search":
+		cmdSearch(st, args)
+	case "list":
+		ui.Table(st.List())
+	case "show":
+		cmdShow(st, args)
+	case "copy":
+		cmdCopy(st, args)
+	case "edit":
+		cmdEdit(st, args)
+	case "rm":
+		cmdRm(st, args)
+	case "tags":
+		printTags(st.AllTags())
+	case "export":
+		cmdExport(st, args)
+	case "reset":
+		cmdReset(st, args)
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+	default:
+		ui.Error("未知命令: " + cmd)
+		fmt.Print(usage)
+		os.Exit(1)
+	}
+}
+
+// stringSlice 是可重复使用的 flag 值（如 -tag a -tag b）。
+type stringSlice []string
+
+func (s *stringSlice) String() string      { return strings.Join(*s, ",") }
+func (s *stringSlice) Set(v string) error  { *s = append(*s, v); return nil }
+
+// parseTags 解析标签：支持重复标志或 | 、 、 分隔的单个字符串。
+func parseTags(s string) []string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	var out []string
+	for _, p := range strings.FieldsFunc(s, func(r rune) bool {
+		return r == '|' || r == '、' || r == ','
+	}) {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func cmdSave(st *store.Store, args []string) {
+	fs := flag.NewFlagSet("save", flag.ExitOnError)
+	title := fs.String("title", "", "标题")
+	lang := fs.String("lang", "", "语言/类型，如 go/bash/markdown")
+	note := fs.String("note", "", "备注")
+	var tagSlice stringSlice
+	fs.Var(&tagSlice, "tag", "标签，可重复或 | 分隔")
+	content := fs.String("c", "", "内容（可多行）")
+	_ = fs.Parse(args)
+
+	if *title == "" {
+		ui.Error("请通过 -title 指定标题")
+		return
+	}
+	tags := parseTags(strings.Join(tagSlice, "|"))
+	body := *content
+	// 若未提供 -c 且标准输入是管道，则从 stdin 读取内容
+	if body == "" && !isTerminal() {
+		b, err := io.ReadAll(os.Stdin)
+		if err == nil {
+			body = strings.TrimRight(string(b), "\n")
+		}
+	}
+	if body == "" {
+		ui.Error("请通过 -c 提供内容，或用管道传入（cat file | snippetbox save ...）")
+		return
+	}
+	rec := st.Add(*title, *lang, tags, body, *note)
+	ui.Success(fmt.Sprintf("已保存: %s [%s]", rec.Title, rec.ID))
+	if len(rec.Tags) > 0 {
+		ui.Info("标签: " + strings.Join(rec.Tags, "、"))
+	}
+}
+
+func cmdSearch(st *store.Store, args []string) {
+	fs := flag.NewFlagSet("search", flag.ExitOnError)
+	q := fs.String("q", "", "关键字（标题/内容/备注/语言）")
+	tag := fs.String("tag", "", "按标签筛选")
+	_ = fs.Parse(args)
+	items := st.Search(*q, *tag)
+	ui.Table(items)
+}
+
+func cmdShow(st *store.Store, args []string) {
+	if len(args) < 1 {
+		ui.Error("请提供片段 ID")
+		return
+	}
+	s, ok := st.Get(args[0])
+	if !ok {
+		ui.Error("未找到片段 " + args[0])
+		return
+	}
+	ui.Show(s)
+}
+
+func cmdCopy(st *store.Store, args []string) {
+	if len(args) < 1 {
+		ui.Error("请提供片段 ID")
+		return
+	}
+	s, ok := st.Get(args[0])
+	if !ok {
+		ui.Error("未找到片段 " + args[0])
+		return
+	}
+	if ui.Copy(s.Content) {
+		ui.Success("已复制内容到剪贴板: " + s.Title)
+	} else {
+		ui.Warn("剪贴板复制失败，以下为内容：")
+		fmt.Println(s.Content)
+	}
+}
+
+func cmdEdit(st *store.Store, args []string) {
+	if len(args) < 1 {
+		ui.Error("请提供片段 ID")
+		return
+	}
+	id := args[0]
+	fs := flag.NewFlagSet("edit", flag.ExitOnError)
+	title := fs.String("title", "", "新标题")
+	lang := fs.String("lang", "", "新语言")
+	note := fs.String("note", "", "新备注")
+	content := fs.String("c", "", "新内容")
+	var tagSlice stringSlice
+	fs.Var(&tagSlice, "tag", "新标签（整体覆盖）")
+	_ = fs.Parse(args[1:])
+	tags := []string(nil)
+	if len(tagSlice) > 0 {
+		tags = parseTags(strings.Join(tagSlice, "|"))
+	}
+	if st.Update(id, *title, *lang, *content, *note, tags) {
+		ui.Success("已更新 " + id)
+	} else {
+		ui.Error("未找到片段 " + id)
+	}
+}
+
+func cmdRm(st *store.Store, args []string) {
+	if len(args) < 1 {
+		ui.Error("请提供片段 ID")
+		return
+	}
+	if st.Delete(args[0]) {
+		ui.Success("已删除 " + args[0])
+	} else {
+		ui.Error("未找到片段 " + args[0])
+	}
+}
+
+func printTags(tags []string) {
+	ui.Header()
+	if len(tags) == 0 {
+		ui.Info("暂无标签")
+		return
+	}
+	ui.Info("全部标签（按使用频率）: " + strings.Join(tags, "、"))
+}
+
+func cmdExport(st *store.Store, args []string) {
+	fs := flag.NewFlagSet("export", flag.ExitOnError)
+	out := fs.String("o", "snippets.json", "输出文件路径")
+	_ = fs.Parse(args)
+	if err := st.ExportJSON(*out); err != nil {
+		ui.Error("导出失败: " + err.Error())
+		return
+	}
+	ui.Success("已导出到 " + *out)
+}
+
+func cmdReset(st *store.Store, args []string) {
+	fs := flag.NewFlagSet("reset", flag.ExitOnError)
+	yes := fs.Bool("yes", false, "确认清空，不加此参数不会执行")
+	_ = fs.Parse(args)
+	if !*yes {
+		ui.Warn("此操作将删除全部片段，确认请加 --yes 参数")
+		return
+	}
+	if err := st.Reset(); err != nil {
+		ui.Error("清空失败: " + err.Error())
+		return
+	}
+	ui.Success("已清空全部片段")
+}
+
+// isTerminal 粗略判断标准输入是否为终端（非管道）。
+func isTerminal() bool {
+	fi, err := os.Stdin.Stat()
+	if err != nil {
+		return true
+	}
+	return (fi.Mode() & os.ModeCharDevice) != 0
+}
