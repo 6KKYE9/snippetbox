@@ -18,18 +18,21 @@ const usage = `SnippetBox - 本地代码片段与命令速查
 
 命令:
   save    保存片段         snippetbox save -title "快速排序" -lang go -tag algo -c 'fmt.Println(1)'
-  search  搜索片段         snippetbox search -q sort | snippetbox search -tag algo
+  search  搜索片段         snippetbox search -q sort | snippetbox search -tag algo | snippetbox search -lang go
   list    列出全部         snippetbox list
   show    查看详情         snippetbox show <id>
+  cat     打印内容到终端   snippetbox cat <id>   （便于管道给其它程序）
   copy    复制到剪贴板     snippetbox copy <id>
   edit    修改片段         snippetbox edit <id> -title "新标题" -tag a -tag b
-  rm      删除片段         snippetbox rm <id>
+  rm      删除片段         snippetbox rm <id> [id2 id3 ...] | snippetbox rm --all --yes
   tags    查看所有标签     snippetbox tags
+  langs   查看所有语言     snippetbox langs
   export  导出 JSON        snippetbox export -o snippets.json
   reset   清空全部         snippetbox reset --yes
   help    显示帮助
 
 说明:
+  - 所有命令的 <id> 均支持前缀匹配，输入 ID 前几位即可。
   - save 的 -c/--content 可用单引号包裹多行；也可从管道读取：
       cat code.go | snippetbox save -title demo -lang go
   - 标签可重复指定：-tag a -tag b ，或以 | 分隔：-tag "a|b"
@@ -37,7 +40,8 @@ const usage = `SnippetBox - 本地代码片段与命令速查
 示例:
   snippetbox save -title "git 撤销提交" -lang bash -tag git -c 'git reset --soft HEAD~1'
   snippetbox search -q reset
-  snippetbox copy <id>
+  snippetbox cat <id> | pbcopy
+  snippetbox rm --all --yes
 `
 
 func main() {
@@ -64,6 +68,8 @@ func main() {
 		ui.Table(st.List())
 	case "show":
 		cmdShow(st, args)
+	case "cat":
+		cmdCat(st, args)
 	case "copy":
 		cmdCopy(st, args)
 	case "edit":
@@ -72,6 +78,8 @@ func main() {
 		cmdRm(st, args)
 	case "tags":
 		printTags(st.AllTags())
+	case "langs":
+		printLangs(st)
 	case "export":
 		cmdExport(st, args)
 	case "reset":
@@ -146,8 +154,9 @@ func cmdSearch(st *store.Store, args []string) {
 	fs := flag.NewFlagSet("search", flag.ExitOnError)
 	q := fs.String("q", "", "关键字（标题/内容/备注/语言）")
 	tag := fs.String("tag", "", "按标签筛选")
+	lang := fs.String("lang", "", "按语言筛选，如 go/bash")
 	_ = fs.Parse(args)
-	items := st.Search(*q, *tag)
+	items := st.Search(*q, *tag, *lang)
 	ui.Table(items)
 }
 
@@ -207,16 +216,49 @@ func cmdEdit(st *store.Store, args []string) {
 	}
 }
 
-func cmdRm(st *store.Store, args []string) {
+func cmdCat(st *store.Store, args []string) {
 	if len(args) < 1 {
 		ui.Error("请提供片段 ID")
 		return
 	}
-	if st.Delete(args[0]) {
-		ui.Success("已删除 " + args[0])
-	} else {
+	s, ok := st.Get(args[0])
+	if !ok {
 		ui.Error("未找到片段 " + args[0])
+		return
 	}
+	// 直接打印内容到 stdout，不加任何修饰，便于管道使用。
+	fmt.Println(s.Content)
+}
+
+func cmdRm(st *store.Store, args []string) {
+	fs := flag.NewFlagSet("rm", flag.ExitOnError)
+	all := fs.Bool("all", false, "删除全部片段")
+	yes := fs.Bool("yes", false, "确认执行，不加此参数不会删除")
+	_ = fs.Parse(args)
+	rest := fs.Args()
+
+	if *all {
+		if !*yes {
+			ui.Warn("将删除全部片段，确认请加 --yes 参数")
+			return
+		}
+		n := st.DeleteAll()
+		ui.Success(fmt.Sprintf("已删除全部 %d 条片段", n))
+		return
+	}
+	if len(rest) < 1 {
+		ui.Error("请提供片段 ID（可一次指定多个），或使用 --all --yes 清空")
+		return
+	}
+	found, miss := st.GetMany(rest)
+	n := st.DeleteMany(rest)
+	if n > 0 {
+		ui.Success(fmt.Sprintf("已删除 %d 条片段", n))
+	}
+	for _, id := range miss {
+		ui.Error("未找到片段 " + id)
+	}
+	_ = found
 }
 
 func printTags(tags []string) {
@@ -226,6 +268,21 @@ func printTags(tags []string) {
 		return
 	}
 	ui.Info("全部标签（按使用频率）: " + strings.Join(tags, "、"))
+}
+
+func printLangs(st *store.Store) {
+	ui.Header()
+	langs := st.AllLangs()
+	if len(langs) == 0 {
+		ui.Info("暂无片段")
+		return
+	}
+	counts := st.LangCount()
+	var parts []string
+	for _, l := range langs {
+		parts = append(parts, fmt.Sprintf("%s (%d)", l, counts[l]))
+	}
+	ui.Info("全部语言（按片段数量）: " + strings.Join(parts, "、"))
 }
 
 func cmdExport(st *store.Store, args []string) {

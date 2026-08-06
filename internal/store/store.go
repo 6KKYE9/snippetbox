@@ -129,21 +129,104 @@ func (s *Store) List() []Snippet {
 	return out
 }
 
-// Get 按 ID 查找。
+// Get 按 ID 查找，支持前缀匹配（输入 ID 前几位即可）。
 func (s *Store) Get(id string) (Snippet, bool) {
 	for _, t := range s.data.Snippets {
 		if t.ID == id {
 			return t, true
 		}
 	}
+	for _, t := range s.data.Snippets {
+		if strings.HasPrefix(t.ID, id) {
+			return t, true
+		}
+	}
 	return Snippet{}, false
 }
 
-// Search 按关键字（标题/内容/备注/语言）与标签筛选。
-func (s *Store) Search(q string, tag string) []Snippet {
+// GetMany 按 ID（或前缀）批量查找，返回找到的片段；miss 返回未匹配到的原始输入。
+func (s *Store) GetMany(ids []string) (found []Snippet, miss []string) {
+	for _, id := range ids {
+		if t, ok := s.Get(id); ok {
+			found = append(found, t)
+		} else {
+			miss = append(miss, id)
+		}
+	}
+	return
+}
+
+// DeleteMany 批量删除，返回成功删除的数量。
+func (s *Store) DeleteMany(ids []string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, id := range ids {
+		for i, t := range s.data.Snippets {
+			if t.ID == id || strings.HasPrefix(t.ID, id) {
+				s.data.Snippets = append(s.data.Snippets[:i], s.data.Snippets[i+1:]...)
+				n++
+				break
+			}
+		}
+	}
+	if n > 0 {
+		_ = s.save()
+	}
+	return n
+}
+
+// DeleteAll 清空全部片段，返回删除数量。
+func (s *Store) DeleteAll() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.data.Snippets)
+	s.data = Data{}
+	_ = s.save()
+	return n
+}
+
+// AllLangs 返回所有出现过的语言（去重，按出现次数降序）。
+func (s *Store) AllLangs() []string {
+	count := map[string]int{}
+	for _, t := range s.data.Snippets {
+		l := t.Lang
+		if l == "" {
+			l = "(未分类)"
+		}
+		count[l]++
+	}
+	out := make([]string, 0, len(count))
+	for k := range count {
+		out = append(out, k)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return count[out[i]] > count[out[j]]
+	})
+	return out
+}
+
+// LangCount 返回每个语言对应的片段数量。
+func (s *Store) LangCount() map[string]int {
+	count := map[string]int{}
+	for _, t := range s.data.Snippets {
+		l := t.Lang
+		if l == "" {
+			l = "(未分类)"
+		}
+		count[l]++
+	}
+	return count
+}
+
+// Search 按关键字（标题/内容/备注/语言）、标签与语言筛选。
+func (s *Store) Search(q string, tag string, lang string) []Snippet {
 	all := s.List()
 	var out []Snippet
 	for _, t := range all {
+		if lang != "" && !strings.EqualFold(t.Lang, lang) {
+			continue
+		}
 		if tag != "" && !hasTag(t.Tags, tag) {
 			continue
 		}
