@@ -27,6 +27,7 @@ const usage = `SnippetBox - 本地代码片段与命令速查
   rm      删除片段         snippetbox rm <id> [id2 id3 ...] | snippetbox rm --all --yes
   tags    查看所有标签     snippetbox tags
   langs   查看所有语言     snippetbox langs
+  random  随机抽一条       snippetbox random [-lang go] [-tag algo]
   export  导出 JSON        snippetbox export -o snippets.json
   reset   清空全部         snippetbox reset --yes
   help    显示帮助
@@ -80,6 +81,8 @@ func main() {
 		printTags(st.AllTags())
 	case "langs":
 		printLangs(st)
+	case "random":
+		cmdRandom(st, args)
 	case "export":
 		cmdExport(st, args)
 	case "reset":
@@ -283,6 +286,19 @@ func printLangs(st *store.Store) {
 		parts = append(parts, fmt.Sprintf("%s (%d)", l, counts[l]))
 	}
 	ui.Info("全部语言（按片段数量）: " + strings.Join(parts, "、"))
+}
+
+func cmdRandom(st *store.Store, args []string) {
+	fs := flag.NewFlagSet("random", flag.ExitOnError)
+	lang := fs.String("lang", "", "按语言筛选，如 go/bash")
+	tag := fs.String("tag", "", "按标签筛选")
+	_ = fs.Parse(args)
+	s, ok := st.Random(*lang, *tag)
+	if !ok {
+		ui.Warn("没有可抽取的片段，先用 save 添加一些吧")
+		return
+	}
+	ui.Show(s)
 }
 
 func cmdExport(st *store.Store, args []string) {

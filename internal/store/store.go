@@ -2,6 +2,7 @@ package store
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -311,6 +312,38 @@ func (s *Store) ExportJSON(path string) error {
 		return err
 	}
 	return os.WriteFile(path, b, 0o644)
+}
+
+// Random 从当前片段中随机抽取一条。可选 lang/tag 用于先筛选再抽取。
+// 没有任何片段时返回 false。
+func (s *Store) Random(lang, tag string) (Snippet, bool) {
+	pool := s.List()
+	var filtered []Snippet
+	for _, t := range pool {
+		if lang != "" && !strings.EqualFold(t.Lang, lang) {
+			continue
+		}
+		if tag != "" && !hasTag(t.Tags, tag) {
+			continue
+		}
+		filtered = append(filtered, t)
+	}
+	if len(filtered) == 0 {
+		return Snippet{}, false
+	}
+	return filtered[randInt(len(filtered))], true
+}
+
+// randInt 返回 [0, n) 的密码学安全随机整数。
+func randInt(n int) int {
+	if n <= 0 {
+		return 0
+	}
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return int(binary.LittleEndian.Uint32(b[:]) % uint32(n))
+	}
+	return int(time.Now().Nanosecond() % n)
 }
 
 // Reset 清空全部片段。
