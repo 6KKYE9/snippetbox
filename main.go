@@ -27,6 +27,7 @@ const usage = `SnippetBox - 本地代码片段与命令速查
   rm      删除片段         snippetbox rm <id> [id2 id3 ...] | snippetbox rm --all --yes
   tags    查看所有标签     snippetbox tags
   langs   查看所有语言     snippetbox langs
+  count   统计片段数量     snippetbox count
   random  随机抽一条       snippetbox random [-lang go] [-tag algo]
   export  导出 JSON        snippetbox export -o snippets.json
   reset   清空全部         snippetbox reset --yes
@@ -81,6 +82,8 @@ func main() {
 		printTags(st.AllTags())
 	case "langs":
 		printLangs(st)
+	case "count":
+		cmdCount(st)
 	case "random":
 		cmdRandom(st, args)
 	case "export":
@@ -286,6 +289,22 @@ func printLangs(st *store.Store) {
 		parts = append(parts, fmt.Sprintf("%s (%d)", l, counts[l]))
 	}
 	ui.Info("全部语言（按片段数量）: " + strings.Join(parts, "、"))
+}
+
+func cmdCount(st *store.Store) {
+	ui.Header()
+	all := st.List()
+	if len(all) == 0 {
+		ui.Info("暂无片段，用 save 添加一条吧")
+		return
+	}
+	counts := st.LangCount()
+	ui.Info(fmt.Sprintf("片段总数: %d", len(all)))
+	ui.Info("按语言分布:")
+	for _, l := range st.AllLangs() {
+		bar := strings.Repeat("█", counts[l])
+		ui.Info(fmt.Sprintf("  %-12s %2d  %s%s", l, counts[l], ui.Green, bar))
+	}
 }
 
 func cmdRandom(st *store.Store, args []string) {
