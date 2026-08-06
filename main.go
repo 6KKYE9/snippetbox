@@ -33,6 +33,7 @@ const usage = `SnippetBox - 本地代码片段与命令速查
   duplicates 找重复片段    snippetbox duplicates
   purge    清掉重复片段     snippetbox purge   （每组只留一条）
   random  随机抽一条       snippetbox random [-lang go] [-tag algo]
+  recent  最近保存的片段   snippetbox recent [-n 10]
   import  从 JSON 批量导入 snippetbox import -o snippets.json
   export  导出 JSON        snippetbox export -o snippets.json
   reset   清空全部         snippetbox reset --yes
@@ -97,6 +98,8 @@ func main() {
 		cmdPurge(st)
 	case "random":
 		cmdRandom(st, args)
+	case "recent":
+		cmdRecent(st, args)
 	case "import":
 		cmdImport(st, args)
 	case "export":
@@ -383,6 +386,26 @@ func cmdRandom(st *store.Store, args []string) {
 		return
 	}
 	ui.Show(s)
+}
+
+// cmdRecent 按保存时间倒序列出最近 N 条片段（默认 10）。
+func cmdRecent(st *store.Store, args []string) {
+	fs := flag.NewFlagSet("recent", flag.ExitOnError)
+	n := fs.Int("n", 10, "显示最近 N 条")
+	_ = fs.Parse(args)
+	if *n <= 0 {
+		*n = 10
+	}
+	all := st.List()
+	sort.Slice(all, func(i, j int) bool { return all[i].Created.After(all[j].Created) })
+	if len(all) > *n {
+		all = all[:*n]
+	}
+	if len(all) == 0 {
+		ui.Info("还没有任何片段，用 save 添加一条吧")
+		return
+	}
+	ui.Table(all)
 }
 
 func cmdPurge(st *store.Store) {

@@ -51,6 +51,13 @@ snippetbox show <id>             # 查看详情与完整内容
 snippetbox copy <id>             # 复制内容到剪贴板
 ```
 
+### 最近保存
+
+```bash
+snippetbox recent          # 最近 10 条
+snippetbox recent -n 5     # 最近 5 条
+```
+
 ### 修改与删除
 
 ```bash
