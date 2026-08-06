@@ -2,6 +2,7 @@ package store
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -127,6 +128,26 @@ func (s *Store) List() []Snippet {
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].Updated.After(out[j].Updated)
 	})
+	return out
+}
+
+// Duplicates 找出内容完全相同的片段，按内容哈希分组。
+// 返回的是"重复组"列表，每组至少 2 条；方便清理收藏里重复存的片段。
+func (s *Store) Duplicates() [][]Snippet {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	groups := map[string][]Snippet{}
+	for _, t := range s.data.Snippets {
+		h := sha256.Sum256([]byte(t.Content))
+		key := fmt.Sprintf("%x", h)
+		groups[key] = append(groups[key], t)
+	}
+	var out [][]Snippet
+	for _, g := range groups {
+		if len(g) > 1 {
+			out = append(out, g)
+		}
+	}
 	return out
 }
 

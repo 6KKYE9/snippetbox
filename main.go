@@ -30,6 +30,7 @@ const usage = `SnippetBox - 本地代码片段与命令速查
   langs   查看所有语言     snippetbox langs
   count   统计片段数量     snippetbox count
   stats   片段分布统计     snippetbox stats
+  duplicates 找重复片段    snippetbox duplicates
   random  随机抽一条       snippetbox random [-lang go] [-tag algo]
   import  从 JSON 批量导入 snippetbox import -o snippets.json
   export  导出 JSON        snippetbox export -o snippets.json
@@ -89,6 +90,8 @@ func main() {
 		cmdCount(st)
 	case "stats":
 		cmdStats(st)
+	case "duplicates":
+		cmdDuplicates(st)
 	case "random":
 		cmdRandom(st, args)
 	case "import":
@@ -347,6 +350,23 @@ func cmdStats(st *store.Store) {
 	for _, o := range order {
 		ui.Info(fmt.Sprintf("  %-12s %d", o.k, o.v))
 	}
+}
+
+func cmdDuplicates(st *store.Store) {
+	ui.Header()
+	groups := st.Duplicates()
+	if len(groups) == 0 {
+		ui.Info("没有发现内容重复的片段")
+		return
+	}
+	ui.Info(fmt.Sprintf("找到 %d 组内容重复的片段：", len(groups)))
+	for i, g := range groups {
+		ui.Info(fmt.Sprintf("  第 %d 组（%d 条）：", i+1, len(g)))
+		for _, s := range g {
+			ui.Info(fmt.Sprintf("    %s  %s", s.ID, s.Title))
+		}
+	}
+	ui.Info("可用 rm <id...> 删掉多余的那几条")
 }
 
 func cmdRandom(st *store.Store, args []string) {
