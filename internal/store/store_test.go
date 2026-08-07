@@ -1,6 +1,8 @@
 package store
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -72,17 +74,34 @@ func TestSaveAtomicReload(t *testing.T) {
 // TestImportJSONSkipsDuplicateID 验证导入时 ID 撞车的会被跳过。
 func TestImportJSONSkipsDuplicateID(t *testing.T) {
 	s := tmpStore(t)
-	s.Add("a", "go", nil, "x", "")
-	existing := s.data.Snippets[0].ID
-	imported, skipped, err := s.ImportJSON("") // 空路径会读失败，先验证错误分支
-	_ = imported
-	_ = skipped
-	_ = err
-	// 直接构造一次带相同 ID 的导入更直观，这里只确认函数对坏路径返回错误
-	if err == nil {
-		t.Fatal("空路径导入应报错")
+	r1 := s.Add("a", "go", nil, "x", "")
+	// 先导出一条，这条的 ID 和库里的撞车
+	s2 := tmpStore(t)
+	r2 := s2.Add("b", "go", nil, "y", "")
+	dir := t.TempDir()
+	// 构造一个 JSON 文件：第一个 ID 和库里撞，第二个是新 ID
+	imp := []Snippet{
+		{ID: r1.ID, Title: "撞车片段", Content: "dup"},
+		{ID: r2.ID, Title: "新片段", Content: "new", Created: time.Now(), Updated: time.Now()},
 	}
-	_ = existing
+	b, err := json.Marshal(imp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "import.json")
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	imported, skipped, err := s.ImportJSON(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imported != 1 {
+		t.Fatalf("应导入 1 条新片段，实际 %d", imported)
+	}
+	if skipped != 1 {
+		t.Fatalf("应跳过 1 条撞车片段，实际 %d", skipped)
+	}
 }
 
 // TestUpdateEmptyKeepsOld 验证 Update 传空字符串时不覆盖旧值。
@@ -306,5 +325,50 @@ func TestAddUpdatesTimestamp(t *testing.T) {
 	}
 	if r.Updated.Before(r.Created) {
 		t.Fatal("更新时间不应早于创建时间")
+	}
+}
+
+func TestClearTags(t *testing.T) {
+	s := tmpStore(t)
+	r := s.Add("带标签", "go", []string{"a", "b"}, "x", "")
+	// 传空切片（不是 nil）应该清空全部标签
+	ok := s.Update(r.ID, "", "", "", "", []string{})
+	if !ok {
+		t.Fatal("应更新成功")
+	}
+	got, _ := s.Get(r.ID)
+	if len(got.Tags) != 0 {
+		t.Fatalf("标签应被清空，实际 %v", got.Tags)
+	}
+	// 传 nil 则不动标签
+	ok = s.Update(r.ID, "", "", "", "", nil)
+	if !ok {
+		t.Fatal("应更新成功")
+	}
+	// 没改动，仍是空的
+	got, _ = s.Get(r.ID)
+	if len(got.Tags) != 0 {
+		t.Fatalf("标签应仍为空，实际 %v", got.Tags)
+	}
+}
+
+func TestGetUsesIndex(t *testing.T) {
+	s := tmpStore(t)
+	// 塞 100 条，验证索引正常
+	for i := 0; i < 100; i++ {
+		s.Add("x", "go", nil, "y", "")
+	}
+	target := "special-id-for-index-test"
+	// 直接塞一条进去跳过 save，手动触发 index 重建
+	s.mu.Lock()
+	s.data.Snippets = append(s.data.Snippets, Snippet{
+		ID: target, Title: "indexed", Content: "ok",
+		Created: time.Now(), Updated: time.Now(),
+	})
+	s.buildIndex()
+	s.mu.Unlock()
+	got, ok := s.Get(target)
+	if !ok || got.Title != "indexed" {
+		t.Fatalf("索引查找失败: ok=%v title=%s", ok, got.Title)
 	}
 }

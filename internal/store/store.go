@@ -34,9 +34,10 @@ type Data struct {
 
 // Store 负责数据的加载、保存与查询。
 type Store struct {
-	mu   sync.Mutex
-	path string
-	data Data
+	mu      sync.Mutex
+	path    string
+	data    Data
+	idIndex map[string]int // ID → 切片下标，加速精确查找
 }
 
 // New 在给定目录创建/打开存储文件 snippets.json。
@@ -70,15 +71,28 @@ func (s *Store) load() error {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			s.data = Data{}
+			s.buildIndex()
 			return nil
 		}
 		return err
 	}
 	if len(b) == 0 {
 		s.data = Data{}
+		s.buildIndex()
 		return nil
 	}
-	return json.Unmarshal(b, &s.data)
+	if err := json.Unmarshal(b, &s.data); err != nil {
+		return err
+	}
+	s.buildIndex()
+	return nil
+}
+
+func (s *Store) buildIndex() {
+	s.idIndex = make(map[string]int, len(s.data.Snippets))
+	for i, t := range s.data.Snippets {
+		s.idIndex[t.ID] = i
+	}
 }
 
 func (s *Store) save() error {
@@ -115,6 +129,7 @@ func (s *Store) save() error {
 		}
 		os.Remove(tmpName)
 	}
+	s.buildIndex()
 	return nil
 }
 
@@ -203,14 +218,12 @@ func (s *Store) PurgeDuplicates() int {
 	return removed
 }
 
-// Get 按 ID 查找，支持前缀匹配（输入 ID 前几位即可）。
+// Get 按 ID 查找，支持前缀匹配（输入 ID 前几位即可）。精确命中走索引。
 func (s *Store) Get(id string) (Snippet, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, t := range s.data.Snippets {
-		if t.ID == id {
-			return t, true
-		}
+	if idx, ok := s.idIndex[id]; ok {
+		return s.data.Snippets[idx], true
 	}
 	for _, t := range s.data.Snippets {
 		if strings.HasPrefix(t.ID, id) {
@@ -353,9 +366,9 @@ func (s *Store) Search(q string, tag string, lang string) []Snippet {
 			continue
 		}
 		if q != "" {
-			q = strings.ToLower(q)
+			lowerQ := strings.ToLower(q)
 			hay := strings.ToLower(t.Title + " " + t.Content + " " + t.Note + " " + t.Lang)
-			if !strings.Contains(hay, q) {
+			if !strings.Contains(hay, lowerQ) {
 				continue
 			}
 		}

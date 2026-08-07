@@ -34,7 +34,7 @@ const usage = `SnippetBox - 本地代码片段与命令速查
   purge    清掉重复片段     snippetbox purge   （每组只留一条）
   random  随机抽一条       snippetbox random [-lang go] [-tag algo]
   recent  最近保存的片段   snippetbox recent [-n 10]
-  import  从 JSON 批量导入 snippetbox import -o snippets.json
+  import  从 JSON 批量导入 snippetbox import -f snippets.json
   export  导出 JSON        snippetbox export -o snippets.json
   reset   清空全部         snippetbox reset --yes
   help    显示帮助
@@ -224,11 +224,14 @@ func cmdEdit(st *store.Store, args []string) {
 	lang := fs.String("lang", "", "新语言")
 	note := fs.String("note", "", "新备注")
 	content := fs.String("c", "", "新内容")
+	clearTags := fs.Bool("clear-tags", false, "清空全部标签")
 	var tagSlice stringSlice
 	fs.Var(&tagSlice, "tag", "新标签（整体覆盖）")
 	_ = fs.Parse(args[1:])
 	tags := []string(nil)
-	if len(tagSlice) > 0 {
+	if *clearTags {
+		tags = []string{}
+	} else if len(tagSlice) > 0 {
 		tags = parseTags(strings.Join(tagSlice, "|"))
 	}
 	if st.Update(id, *title, *lang, *content, *note, tags) {
@@ -422,14 +425,14 @@ func cmdPurge(st *store.Store) {
 
 func cmdImport(st *store.Store, args []string) {
 	fs := flag.NewFlagSet("import", flag.ExitOnError)
-	out := fs.String("o", "snippets.json", "待导入的 JSON 文件路径（与 export 格式一致）")
+	file := fs.String("f", "snippets.json", "待导入的 JSON 文件路径（与 export 格式一致）")
 	_ = fs.Parse(args)
-	imported, skipped, err := st.ImportJSON(*out)
+	imported, skipped, err := st.ImportJSON(*file)
 	if err != nil {
 		ui.Error("导入失败: " + err.Error())
 		return
 	}
-	ui.Success(fmt.Sprintf("导入完成：成功 %d 条，跳过 %d 条（来源 %s）", imported, skipped, *out))
+	ui.Success(fmt.Sprintf("导入完成：成功 %d 条，跳过 %d 条（来源 %s）", imported, skipped, *file))
 }
 
 func cmdExport(st *store.Store, args []string) {
