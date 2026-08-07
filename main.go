@@ -118,8 +118,8 @@ func main() {
 // stringSlice 是可重复使用的 flag 值（如 -tag a -tag b）。
 type stringSlice []string
 
-func (s *stringSlice) String() string      { return strings.Join(*s, ",") }
-func (s *stringSlice) Set(v string) error  { *s = append(*s, v); return nil }
+func (s *stringSlice) String() string     { return strings.Join(*s, ",") }
+func (s *stringSlice) Set(v string) error { *s = append(*s, v); return nil }
 
 // parseTags 解析标签：支持重复标志或 | 、 、 分隔的单个字符串。
 func parseTags(s string) []string {

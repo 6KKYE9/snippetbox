@@ -17,14 +17,14 @@ import (
 
 // Snippet 表示一条保存的代码片段或命令速查。
 type Snippet struct {
-	ID       string    `json:"id"`
-	Title    string    `json:"title"`
-	Lang     string    `json:"lang"`  // 语言/类型，如 go/bash/markdown
-	Tags     []string  `json:"tags"`
-	Content  string    `json:"content"`
-	Note     string    `json:"note"`
-	Created  time.Time `json:"created"`
-	Updated  time.Time `json:"updated"`
+	ID      string    `json:"id"`
+	Title   string    `json:"title"`
+	Lang    string    `json:"lang"` // 语言/类型，如 go/bash/markdown
+	Tags    []string  `json:"tags"`
+	Content string    `json:"content"`
+	Note    string    `json:"note"`
+	Created time.Time `json:"created"`
+	Updated time.Time `json:"updated"`
 }
 
 // Data 是持久化到磁盘的数据结构。
@@ -86,15 +86,34 @@ func (s *Store) save() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	// 先写同目录临时文件，再原子改名覆盖，避免写到一半崩溃把库弄坏
+	dir := filepath.Dir(s.path)
+	tmp, err := os.CreateTemp(dir, "snippets-*.tmp")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, s.path); err != nil {
+		// 改名失败（极端情况，如跨设备），退而求其次直接覆盖写
 		if werr := os.WriteFile(s.path, b, 0o644); werr != nil {
+			os.Remove(tmpName)
 			return werr
 		}
-		_ = os.Remove(tmp)
+		os.Remove(tmpName)
 	}
 	return nil
 }
@@ -151,20 +170,25 @@ func (s *Store) Duplicates() [][]Snippet {
 	return out
 }
 
-// PurgeDuplicates 把重复组里多余的删掉，每组只留第一条（按 List 顺序，最新的那条）。
+// PurgeDuplicates 把重复组里多余的删掉，每组只留最新更新的那条。
 // 返回删掉的数量，方便提示用户清理了多少。
 func (s *Store) PurgeDuplicates() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// 先按更新时间降序，这样每组"第一个"就是最新那条
+	ordered := make([]Snippet, len(s.data.Snippets))
+	copy(ordered, s.data.Snippets)
+	sort.Slice(ordered, func(i, j int) bool {
+		return ordered[i].Updated.After(ordered[j].Updated)
+	})
 	keep := map[string]string{} // 内容哈希 -> 保留的 ID
 	var remained []Snippet
 	removed := 0
-	for _, t := range s.data.Snippets {
+	for _, t := range ordered {
 		h := sha256.Sum256([]byte(t.Content))
 		key := fmt.Sprintf("%x", h)
-		if id, ok := keep[key]; ok {
-			// 已经留过一条，这条删掉（从已有保留里挪走那条旧的？不，留更早出现的第一条）
-			_ = id
+		if _, ok := keep[key]; ok {
+			// 同内容已留过最新那条，这条删掉
 			removed++
 			continue
 		}
@@ -450,14 +474,15 @@ func hasTag(tags []string, want string) bool {
 	return false
 }
 
-func newID() string {
-	return time.Now().Format("20060102150405") + randSuffix()
-}
+// idSeq 是进程内自增序号，时间戳相同时用它兜底，避免出现重复 ID。
+var idSeq uint64
 
-func randSuffix() string {
-	var b [4]byte
+func newID() string {
+	idSeq++
+	var b [8]byte
 	if _, err := rand.Read(b[:]); err == nil {
-		return fmt.Sprintf("%x", b)
+		return time.Now().Format("20060102150405") + fmt.Sprintf("%x", b) + fmt.Sprintf("%d", idSeq)
 	}
-	return fmt.Sprintf("%d", time.Now().Nanosecond()%10000)
+	// 极端情况随机数取不到，用时间戳+纳秒+序号凑一个唯一串
+	return time.Now().Format("20060102150405") + fmt.Sprintf("%d", time.Now().Nanosecond()) + fmt.Sprintf("%d", idSeq)
 }

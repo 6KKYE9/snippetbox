@@ -1,4 +1,5 @@
 /snippetbox
 /sb.exe
 *.exe
+*.exe~
 .snippetbox/

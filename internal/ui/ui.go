@@ -143,11 +143,27 @@ func Copy(text string) bool {
 func dispWidth(s string) int {
 	n := 0
 	for _, r := range s {
-		if r > 0x2E7F {
-			n += 2
-		} else {
-			n++
-		}
+		n += charWidth(r)
 	}
 	return n
+}
+
+// charWidth 按 Unicode 区段判定一个字符的显示宽度。
+// 半角片假名（U+FF61-FF9F）是半宽，算 1；CJK、全角符号、韩文、emoji 等算 2；其余算 1。
+func charWidth(r rune) int {
+	if r >= 0xFF61 && r <= 0xFF9F {
+		return 1
+	}
+	if r >= 0x2E80 && r <= 0x9FFF || // CJK 部首/统一表意+扩展A
+		r >= 0xAC00 && r <= 0xD7A3 || // 韩文音节
+		r >= 0xF900 && r <= 0xFAFF || // 兼容表意
+		r >= 0xFF00 && r <= 0xFF60 || // 全角符号及半角形（不含半角片假名）
+		r >= 0xFE30 && r <= 0xFE4F || // CJK 兼容竖排标点
+		r >= 0x3000 && r <= 0x303F || // CJK 符号和标点
+		r >= 0x3040 && r <= 0x309F || // 平假名
+		r >= 0x30A0 && r <= 0x30FF || // 片假名（全宽）
+		r >= 0x1F000 { // emoji 等
+		return 2
+	}
+	return 1
 }
