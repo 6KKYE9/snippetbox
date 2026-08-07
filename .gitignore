@@ -3,3 +3,4 @@
 *.exe
 *.exe~
 .snippetbox/
+_*.txt

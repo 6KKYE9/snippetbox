@@ -205,6 +205,8 @@ func (s *Store) PurgeDuplicates() int {
 
 // Get 按 ID 查找，支持前缀匹配（输入 ID 前几位即可）。
 func (s *Store) Get(id string) (Snippet, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, t := range s.data.Snippets {
 		if t.ID == id {
 			return t, true
@@ -216,6 +218,22 @@ func (s *Store) Get(id string) (Snippet, bool) {
 		}
 	}
 	return Snippet{}, false
+}
+
+// CountPrefix 返回以 id 为前缀的片段数量。用于判断前缀是否有歧义。
+func (s *Store) CountPrefix(id string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == "" {
+		return 0
+	}
+	n := 0
+	for _, t := range s.data.Snippets {
+		if strings.HasPrefix(t.ID, id) {
+			n++
+		}
+	}
+	return n
 }
 
 // GetMany 按 ID（或前缀）批量查找，返回找到的片段；miss 返回未匹配到的原始输入。
@@ -230,24 +248,50 @@ func (s *Store) GetMany(ids []string) (found []Snippet, miss []string) {
 	return
 }
 
-// DeleteMany 批量删除，返回成功删除的数量。
-func (s *Store) DeleteMany(ids []string) int {
+// DeleteMany 批量删除，支持前缀匹配。若前缀匹配到多条则跳过（避免误删），
+// 返回 (成功删除数, 因歧义跳过的数量)。
+func (s *Store) DeleteMany(ids []string) (deleted, ambiguous int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := 0
 	for _, id := range ids {
+		// 先精确匹配
+		exact := -1
 		for i, t := range s.data.Snippets {
-			if t.ID == id || strings.HasPrefix(t.ID, id) {
-				s.data.Snippets = append(s.data.Snippets[:i], s.data.Snippets[i+1:]...)
-				n++
+			if t.ID == id {
+				exact = i
 				break
 			}
 		}
+		if exact >= 0 {
+			s.data.Snippets = append(s.data.Snippets[:exact], s.data.Snippets[exact+1:]...)
+			deleted++
+			continue
+		}
+		// 精确没找到，试试前缀匹配——但得确保只命中一条
+		hit := -1
+		multi := false
+		for i, t := range s.data.Snippets {
+			if strings.HasPrefix(t.ID, id) {
+				if hit >= 0 {
+					multi = true
+					break
+				}
+				hit = i
+			}
+		}
+		if multi {
+			ambiguous++
+			continue
+		}
+		if hit >= 0 {
+			s.data.Snippets = append(s.data.Snippets[:hit], s.data.Snippets[hit+1:]...)
+			deleted++
+		}
 	}
-	if n > 0 {
+	if deleted > 0 {
 		_ = s.save()
 	}
-	return n
+	return
 }
 
 // DeleteAll 清空全部片段，返回删除数量。
@@ -262,6 +306,8 @@ func (s *Store) DeleteAll() int {
 
 // AllLangs 返回所有出现过的语言（去重，按出现次数降序）。
 func (s *Store) AllLangs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	count := map[string]int{}
 	for _, t := range s.data.Snippets {
 		l := t.Lang
@@ -282,6 +328,8 @@ func (s *Store) AllLangs() []string {
 
 // LangCount 返回每个语言对应的片段数量。
 func (s *Store) LangCount() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	count := map[string]int{}
 	for _, t := range s.data.Snippets {
 		l := t.Lang
@@ -316,34 +364,53 @@ func (s *Store) Search(q string, tag string, lang string) []Snippet {
 	return out
 }
 
-// Update 修改一条已有片段。传入空字符串表示不改该项；tags 为 nil 不改标签。
+// Update 修改一条已有片段。支持前缀匹配。传入空字符串表示不改该项；tags 为 nil 不改标签。
 func (s *Store) Update(id, title, lang, content, note string, tags []string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// 先精确
 	for i := range s.data.Snippets {
 		if s.data.Snippets[i].ID == id {
-			t := &s.data.Snippets[i]
-			if title != "" {
-				t.Title = title
-			}
-			if lang != "" {
-				t.Lang = lang
-			}
-			if content != "" {
-				t.Content = content
-			}
-			if note != "" {
-				t.Note = note
-			}
-			if tags != nil {
-				t.Tags = tags
-			}
-			t.Updated = time.Now()
+			applyUpdate(&s.data.Snippets[i], title, lang, content, note, tags)
 			_ = s.save()
 			return true
 		}
 	}
-	return false
+	// 再前缀（得只有一条命中才算）
+	hit := -1
+	for i := range s.data.Snippets {
+		if strings.HasPrefix(s.data.Snippets[i].ID, id) {
+			if hit >= 0 {
+				return false // 多条命中，不敢随便改
+			}
+			hit = i
+		}
+	}
+	if hit < 0 {
+		return false
+	}
+	applyUpdate(&s.data.Snippets[hit], title, lang, content, note, tags)
+	_ = s.save()
+	return true
+}
+
+func applyUpdate(t *Snippet, title, lang, content, note string, tags []string) {
+	if title != "" {
+		t.Title = title
+	}
+	if lang != "" {
+		t.Lang = lang
+	}
+	if content != "" {
+		t.Content = content
+	}
+	if note != "" {
+		t.Note = note
+	}
+	if tags != nil {
+		t.Tags = tags
+	}
+	t.Updated = time.Now()
 }
 
 // Delete 删除一条片段。
@@ -362,6 +429,8 @@ func (s *Store) Delete(id string) bool {
 
 // AllTags 返回所有出现过的标签（去重，按出现次数降序）。
 func (s *Store) AllTags() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	count := map[string]int{}
 	for _, t := range s.data.Snippets {
 		for _, tg := range t.Tags {
@@ -380,6 +449,8 @@ func (s *Store) AllTags() []string {
 
 // ExportJSON 将所有片段导出为 JSON 文件。
 func (s *Store) ExportJSON(path string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	b, err := json.MarshalIndent(s.data.Snippets, "", "  ")
 	if err != nil {
 		return err
@@ -407,15 +478,22 @@ func (s *Store) Random(lang, tag string) (Snippet, bool) {
 	return filtered[randInt(len(filtered))], true
 }
 
-// randInt 返回 [0, n) 的密码学安全随机整数。
+// randInt 返回 [0, n) 的密码学安全随机整数，用 rejection sampling 避免模偏差。
 func randInt(n int) int {
 	if n <= 0 {
 		return 0
 	}
 	var b [4]byte
 	if _, err := rand.Read(b[:]); err == nil {
-		return int(binary.LittleEndian.Uint32(b[:]) % uint32(n))
+		max := uint32(n)
+		// 拒绝超过均匀分布边界的值，避免最后一段不均匀
+		limit := (mathMaxUint32 / max) * max
+		v := binary.LittleEndian.Uint32(b[:])
+		if v < limit {
+			return int(v % max)
+		}
 	}
+	// 随机数取不到或被拒绝，用纳秒兜底（精度虽差，但至少不会 panic）
 	return int(time.Now().Nanosecond() % n)
 }
 
@@ -476,6 +554,8 @@ func hasTag(tags []string, want string) bool {
 
 // idSeq 是进程内自增序号，时间戳相同时用它兜底，避免出现重复 ID。
 var idSeq uint64
+
+const mathMaxUint32 = 1<<32 - 1
 
 func newID() string {
 	idSeq++

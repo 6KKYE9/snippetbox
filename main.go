@@ -272,15 +272,17 @@ func cmdRm(st *store.Store, args []string) {
 		ui.Error("请提供片段 ID（可一次指定多个），或使用 --all --yes 清空")
 		return
 	}
-	found, miss := st.GetMany(rest)
-	n := st.DeleteMany(rest)
+	_, miss := st.GetMany(rest)
+	n, amb := st.DeleteMany(rest)
 	if n > 0 {
 		ui.Success(fmt.Sprintf("已删除 %d 条片段", n))
 	}
 	for _, id := range miss {
 		ui.Error("未找到片段 " + id)
 	}
-	_ = found
+	if amb > 0 {
+		ui.Warn(fmt.Sprintf("有 %d 个前缀匹配到多条片段，不敢删——请用更长的 ID 重试", amb))
+	}
 }
 
 func printTags(tags []string) {
